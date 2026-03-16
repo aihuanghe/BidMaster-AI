@@ -97,6 +97,9 @@ async def get_tender(
     """
     获取招标项目详情
     """
+    from app.models.models import TenderDocument, BidSection
+    from app.schemas.schemas import TenderDocumentResponse, BidSectionResponse
+    
     tender = db.query(Tender).filter(
         Tender.id == tender_id,
         Tender.created_by == current_user.id
@@ -108,7 +111,20 @@ async def get_tender(
             detail="招标项目不存在"
         )
     
-    return tender
+    documents = db.query(TenderDocument).filter(
+        TenderDocument.tender_id == tender_id
+    ).all()
+    
+    sections = db.query(BidSection).filter(
+        BidSection.tender_id == tender_id,
+        BidSection.parent_id == None
+    ).order_by(BidSection.order).all()
+    
+    return {
+        **TenderResponse.model_validate(tender).model_dump(),
+        "documents": [TenderDocumentResponse.model_validate(doc).model_dump() for doc in documents],
+        "sections": [BidSectionResponse.model_validate(sec).model_dump() for sec in sections]
+    }
 
 
 @router.put("/{tender_id}", response_model=TenderResponse)
