@@ -1,0 +1,16 @@
+{
+  "name": "bidmaster-desktop",
+  "version": "1.0.0",
+  "description": "BidMaster AI - 投标文件辅助编写工具",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^1.5.3"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^1.5.11"
+  }
+}

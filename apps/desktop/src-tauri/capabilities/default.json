@@ -1,0 +1,15 @@
+{
+  "identifier": "default",
+  "description": "Default capabilities for BidMaster",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "shell:allow-open",
+    "window:allow-close",
+    "window:allow-minimize",
+    "window:allow-maximize",
+    "window:allow-set-title",
+    "window:allow-start-dragging",
+    "protocol:default"
+  ]
+}
