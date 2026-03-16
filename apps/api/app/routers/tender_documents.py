@@ -74,13 +74,6 @@ async def upload_tender_document(
     unique_filename = f"{uuid.uuid4()}{file_ext}"
     file_path = get_upload_dir() / unique_filename
     
-    try:
-        # 保存文件
-        with file_path.open("wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
-    finally:
-        file.file.close()
-    
     # 确定文档类型
     doc_type_map = {
         '.pdf': DocumentType.PDF,
@@ -90,13 +83,29 @@ async def upload_tender_document(
         '.xls': DocumentType.EXCEL,
     }
     
+    try:
+        # 保存文件
+        with file_path.open("wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        
+        # 获取文件大小
+        file_size = file_path.stat().st_size
+    except Exception as e:
+        file.file.close()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"保存文件失败: {str(e)}"
+        )
+    finally:
+        file.file.close()
+    
     # 创建文档记录
     document = TenderDocument(
         tender_id=tender_id,
         title=file.filename,
         file_name=unique_filename,
         file_path=str(file_path),
-        file_size=file_path.stat().st_size,
+        file_size=file_size,
         document_type=doc_type_map.get(file_ext, DocumentType.PDF),
         status=DocumentStatus.PENDING,
         uploaded_by=current_user.id
@@ -192,7 +201,7 @@ async def list_tender_documents(
     ).order_by(TenderDocument.uploaded_at.desc()).all()
     
     return {
-        "items": documents,
+        "items": [TenderDocumentResponse.model_validate(doc) for doc in documents],
         "total": len(documents)
     }
 

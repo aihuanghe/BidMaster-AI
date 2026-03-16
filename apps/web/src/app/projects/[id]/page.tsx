@@ -64,12 +64,20 @@ export default function ProjectDetailPage() {
     fetch(`http://localhost:8000/api/v1/tenders/${projectId}`, {
       headers: { Authorization: `Bearer ${token}` },
     })
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) {
+          throw new Error('项目不存在')
+        }
+        return res.json()
+      })
       .then((data) => {
         setProject(data)
         setLoading(false)
       })
-      .catch(() => setLoading(false))
+      .catch((error) => {
+        console.error('获取项目失败:', error)
+        setLoading(false)
+      })
   }
 
   const fetchDocuments = () => {
@@ -78,11 +86,18 @@ export default function ProjectDetailPage() {
     fetch(`http://localhost:8000/api/v1/tender-documents/${projectId}/documents`, {
       headers: { Authorization: `Bearer ${token}` },
     })
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) {
+          return { items: [], total: 0 }
+        }
+        return res.json()
+      })
       .then((data) => {
         setDocuments(data.items || [])
       })
-      .catch(() => {})
+      .catch(() => {
+        setDocuments([])
+      })
   }
 
   const fetchAnalysis = () => {
@@ -91,11 +106,18 @@ export default function ProjectDetailPage() {
     fetch(`http://localhost:8000/api/v1/tender-documents/${projectId}/analysis`, {
       headers: { Authorization: `Bearer ${token}` },
     })
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) {
+          return null
+        }
+        return res.json()
+      })
       .then((data) => {
         setAnalysisResult(data)
       })
-      .catch(() => {})
+      .catch(() => {
+        setAnalysisResult(null)
+      })
   }
 
   useEffect(() => {
