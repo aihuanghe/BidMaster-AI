@@ -26,6 +26,7 @@ interface TenderDocument {
   status: string
   page_count?: number
   uploaded_at: string
+  extracted_text?: string
 }
 
 interface AnalysisResult {
@@ -35,7 +36,42 @@ interface AnalysisResult {
       total_requirements?: number
       mandatory_requirements?: number
       total_scoring_items?: number
+      technical_score_weight?: number
+      business_score_weight?: number
+      total_schedule_items?: number
+      total_qualifications?: number
     }
+    structure?: Array<{
+      title: string
+      level: number
+      page_number?: number
+    }>
+    requirements?: Array<{
+      id: string
+      section: string
+      content: string
+      level: string
+      page_number?: number
+    }>
+    scoring_criteria?: Array<{
+      id: string
+      category: string
+      item: string
+      weight: number
+      score_range: string
+    }>
+    schedule?: Array<{
+      id: string
+      event: string
+      date?: string
+      description?: string
+    }>
+    qualifications?: Array<{
+      id: string
+      type: string
+      name: string
+      requirement: string
+    }>
     checklist?: Array<{
       id: string
       category: string
@@ -169,23 +205,25 @@ export default function ProjectDetailPage() {
     const token = localStorage.getItem('access_token')
 
     try {
-      await fetch(`http://localhost:8000/api/v1/tender-documents/${projectId}/analyze`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      })
+      // 使用调试端点进行同步分析
+      const response = await fetch(
+        `http://localhost:8000/api/v1/tender-documents/${projectId}/analyze-debug`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      )
 
-      // 轮询检查分析结果
-      const checkInterval = setInterval(() => {
-        fetchAnalysis()
-      }, 3000)
+      const result = await response.json()
+      console.log('分析响应:', result)
+      alert('分析结果: ' + JSON.stringify(result, null, 2))
 
-      // 30秒后停止轮询
-      setTimeout(() => {
-        clearInterval(checkInterval)
-        setAnalyzing(false)
-      }, 30000)
+      // 刷新分析结果
+      fetchAnalysis()
     } catch (error) {
       console.error('Analysis failed:', error)
+      alert('分析失败: ' + error)
+    } finally {
       setAnalyzing(false)
     }
   }
@@ -348,6 +386,10 @@ export default function ProjectDetailPage() {
               </div>
             ) : (
               <div className="space-y-3">
+                {/* 文档调试信息 */}
+                <div className="text-xs text-gray-400 p-2 bg-gray-50 rounded">
+                  文档数量: {documents.length}, 状态: {documents.map((d) => d.status).join(', ')}
+                </div>
                 {documents.map((doc) => (
                   <div
                     key={doc.id}
@@ -361,6 +403,12 @@ export default function ProjectDetailPage() {
                           {formatFileSize(doc.file_size)} · {getStatusIcon(doc.status)}
                           <span className="ml-2">{doc.status}</span>
                         </p>
+                        {/* 调试：显示是否有提取的文本 */}
+                        {doc.extracted_text && (
+                          <p className="text-xs text-green-500">
+                            已提取文本: {doc.extracted_text.length} 字符
+                          </p>
+                        )}
                       </div>
                     </div>
                     <Button
@@ -377,17 +425,25 @@ export default function ProjectDetailPage() {
           </CardContent>
         </Card>
 
+        {/* 分析结果调试信息 */}
+        {analysisResult && (
+          <div className="text-sm text-gray-500 p-2 bg-gray-100 rounded">
+            调试: status={analysisResult.status}, hasData={!!analysisResult.data}, dataKeys=
+            {analysisResult.data ? Object.keys(analysisResult.data).join(',') : 'none'}
+          </div>
+        )}
+
         {/* 分析结果 */}
         {analysisResult && analysisResult.status === 'completed' && analysisResult.data && (
           <Card>
             <CardHeader>
-              <CardTitle>分析结果</CardTitle>
-              <CardDescription>招标文件自动分析结果</CardDescription>
+              <CardTitle>招标文件分析结果</CardTitle>
+              <CardDescription>基于AI自动解析的招标文件关键信息</CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-6">
               {/* 摘要统计 */}
               {analysisResult.data.summary && (
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                   <div className="p-4 bg-blue-50 rounded-lg">
                     <p className="text-2xl font-bold text-blue-600">
                       {analysisResult.data.summary.total_requirements || 0}
@@ -415,23 +471,131 @@ export default function ProjectDetailPage() {
                 </div>
               )}
 
+              {/* 评分标准 */}
+              {analysisResult.data.scoring_criteria &&
+                analysisResult.data.scoring_criteria.length > 0 && (
+                  <div>
+                    <h3 className="font-medium mb-3 flex items-center">
+                      <span className="bg-green-100 text-green-800 text-xs px-2 py-1 rounded mr-2">
+                        评分标准
+                      </span>
+                    </h3>
+                    <div className="grid gap-2">
+                      {analysisResult.data.scoring_criteria
+                        .slice(0, 10)
+                        .map((item: any, idx: number) => (
+                          <div
+                            key={idx}
+                            className="flex items-center justify-between p-3 border rounded-lg bg-white"
+                          >
+                            <div>
+                              <span className="text-sm font-medium">{item.item}</span>
+                              <span className="text-xs text-gray-500 ml-2">({item.category})</span>
+                            </div>
+                            <span className="text-sm font-bold text-green-600">
+                              {item.weight}分
+                            </span>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+              {/* 时间节点 */}
+              {analysisResult.data.schedule && analysisResult.data.schedule.length > 0 && (
+                <div>
+                  <h3 className="font-medium mb-3 flex items-center">
+                    <span className="bg-orange-100 text-orange-800 text-xs px-2 py-1 rounded mr-2">
+                      时间节点
+                    </span>
+                  </h3>
+                  <div className="space-y-2">
+                    {analysisResult.data.schedule.slice(0, 8).map((item: any, idx: number) => (
+                      <div
+                        key={idx}
+                        className="flex items-center gap-3 p-3 border rounded-lg bg-white"
+                      >
+                        <div className="w-24 text-sm font-medium text-orange-600">{item.event}</div>
+                        <div className="text-sm">{item.date || item.description?.slice(0, 50)}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* 资质要求 */}
+              {analysisResult.data.qualifications &&
+                analysisResult.data.qualifications.length > 0 && (
+                  <div>
+                    <h3 className="font-medium mb-3 flex items-center">
+                      <span className="bg-purple-100 text-purple-800 text-xs px-2 py-1 rounded mr-2">
+                        资质要求
+                      </span>
+                    </h3>
+                    <div className="flex flex-wrap gap-2">
+                      {analysisResult.data.qualifications
+                        .slice(0, 10)
+                        .map((item: any, idx: number) => (
+                          <span
+                            key={idx}
+                            className="px-3 py-1 bg-purple-50 text-purple-700 rounded-full text-sm"
+                          >
+                            {item.name}
+                          </span>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
+              {/* 必须响应条款 */}
+              {analysisResult.data.requirements &&
+                analysisResult.data.requirements.filter((r: any) => r.level === 'mandatory')
+                  .length > 0 && (
+                  <div>
+                    <h3 className="font-medium mb-3 flex items-center">
+                      <span className="bg-red-100 text-red-800 text-xs px-2 py-1 rounded mr-2">
+                        必须响应条款
+                      </span>
+                    </h3>
+                    <div className="space-y-2">
+                      {analysisResult.data.requirements
+                        .filter((r: any) => r.level === 'mandatory')
+                        .slice(0, 5)
+                        .map((item: any, idx: number) => (
+                          <div
+                            key={idx}
+                            className="p-3 border border-l-4 border-l-red-500 rounded-lg bg-white"
+                          >
+                            <p className="text-sm">{item.content?.slice(0, 100)}</p>
+                            <p className="text-xs text-gray-500 mt-1">{item.section}</p>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
               {/* 检查清单 */}
               {analysisResult.data.checklist && analysisResult.data.checklist.length > 0 && (
                 <div>
-                  <h3 className="font-medium mb-3">投标检查清单</h3>
-                  <div className="space-y-2">
-                    {analysisResult.data.checklist.slice(0, 10).map((item: any, idx: number) => (
-                      <div key={idx} className="flex items-center gap-2 p-2 border rounded">
-                        <input type="checkbox" className="w-4 h-4" />
-                        <span className="text-sm">{item.item}</span>
-                        <span className="text-xs text-gray-500">({item.category})</span>
+                  <h3 className="font-medium mb-3 flex items-center">
+                    <span className="bg-blue-100 text-blue-800 text-xs px-2 py-1 rounded mr-2">
+                      投标检查清单
+                    </span>
+                    <span className="text-xs text-gray-500">
+                      共{analysisResult.data.checklist.length}项
+                    </span>
+                  </h3>
+                  <div className="grid md:grid-cols-2 gap-2 max-h-64 overflow-y-auto">
+                    {analysisResult.data.checklist.map((item: any, idx: number) => (
+                      <div
+                        key={idx}
+                        className="flex items-center gap-2 p-2 border rounded bg-white"
+                      >
+                        <input type="checkbox" className="w-4 h-4 rounded" />
+                        <span className="text-sm truncate">{item.item}</span>
+                        <span className="text-xs text-gray-400 shrink-0">({item.category})</span>
                       </div>
                     ))}
-                    {analysisResult.data.checklist.length > 10 && (
-                      <p className="text-sm text-gray-500">
-                        还有 {analysisResult.data.checklist.length - 10} 项...
-                      </p>
-                    )}
                   </div>
                 </div>
               )}

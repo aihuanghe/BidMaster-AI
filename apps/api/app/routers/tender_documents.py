@@ -26,8 +26,91 @@ from app.services.tender_parser import get_tender_parser, TenderAnalysisResult
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
-
 router = APIRouter(tags=["招标文件管理"])
+
+
+@router.post("/{tender_id}/analyze-debug")
+async def analyze_tender_debug(
+    tender_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """调试用：同步分析招标文件，立即返回结果或错误"""
+    import traceback
+    
+    try:
+        tender = db.query(Tender).filter(
+            Tender.id == tender_id,
+            Tender.created_by == current_user.id
+        ).first()
+        
+        if not tender:
+            raise HTTPException(status_code=404, detail="招标项目不存在")
+        
+        documents = db.query(TenderDocument).filter(
+            TenderDocument.tender_id == tender_id,
+            TenderDocument.status == DocumentStatus.COMPLETED
+        ).all()
+        
+        if not documents:
+            raise HTTPException(status_code=400, detail="没有已解析的文档")
+        
+        docs_data = []
+        for doc in documents:
+            docs_data.append({
+                "id": doc.id,
+                "title": doc.title,
+                "extracted_text": doc.extracted_text or "",
+                "page_count": doc.doc_metadata.get("page_count", 1) if doc.doc_metadata else 1
+            })
+        
+        from app.services.tender_parser import get_tender_parser
+        
+        # 尝试获取用户配置的LLM客户端
+        from app.core.config import get_ai_config_for_user
+        llm_client = None
+        model_name = None
+        try:
+            user_id = str(current_user.id)  # 确保是字符串
+            ai_config = get_ai_config_for_user(user_id)
+            logger.info(f"用户配置: {ai_config}")
+            if ai_config.get("api_key"):
+                from openai import AsyncOpenAI
+                llm_client = AsyncOpenAI(
+                    api_key=ai_config["api_key"],
+                    base_url=ai_config.get("base_url", "https://api.openai.com/v1")
+                )
+                model_name = ai_config.get("model", "deepseek-chat")
+                logger.info(f"LLM客户端已创建, base_url: {ai_config.get('base_url')}, model: {model_name}")
+        except Exception as e:
+            logger.warning(f"获取LLM客户端失败: {e}")
+        
+        parser = get_tender_parser(llm_client=llm_client, model=model_name)
+        
+        result = await parser.parse(
+            tender_id=tender_id,
+            documents=docs_data,
+            use_llm=True
+        )
+        
+        analysis_json = result.model_dump_json()
+        tender.requirements = analysis_json
+        db.commit()
+        
+        return {
+            "success": True,
+            "has_llm_client": llm_client is not None,
+            "result": result.model_dump()
+        }
+        
+    except Exception as e:
+        error_detail = traceback.format_exc()
+        logger.error(f"分析失败: {e}\n{error_detail}")
+        return {
+            "success": False,
+            "error": str(e),
+            "traceback": error_detail
+        }
 
 
 def get_upload_dir() -> Path:
@@ -350,14 +433,14 @@ async def analyze_tender_task(tender_id: str, docs_data: List[dict]):
     db = SessionLocal()
     
     try:
-        # 获取解析器
+        # 获取解析器（不使用LLM，避免API调用失败）
         parser = get_tender_parser()
         
-        # 执行分析
+        # 执行分析（暂时不用LLM）
         analysis_result = await parser.parse(
             tender_id=tender_id,
             documents=docs_data,
-            use_llm=True
+            use_llm=False
         )
         
         # 保存分析结果到招标项目

@@ -110,8 +110,9 @@ class TenderAnalysisResult(BaseModel):
 class TenderParser:
     """招标文件解析器"""
     
-    def __init__(self, llm_client=None):
+    def __init__(self, llm_client=None, model: str = "gpt-4o-mini"):
         self.llm_client = llm_client
+        self.model = model
         self._requirement_patterns = [
             r'[\*★]+(.+?)(?=\*|$)',  # *号条款
             r'(?:必须|应当|需要)(.+?)(?:的|。)',  # 必须条款
@@ -133,44 +134,212 @@ class TenderParser:
         documents: List[Dict[str, Any]],
         use_llm: bool = True
     ) -> TenderAnalysisResult:
-        """解析招标文件"""
+        """解析招标文件 - 主要依赖LLM"""
         result = TenderAnalysisResult(tender_id=tender_id)
         
+        # 合并所有文档的文本
+        combined_text = "\n\n".join([
+            doc.get("extracted_text", "") for doc in documents
+        ])
+        
+        # 如果有LLM客户端，直接使用LLM进行分析
+        if use_llm and self.llm_client:
+            try:
+                logger.info("开始LLM分析...")
+                result = await self._llm_analyze(tender_id, documents)
+                logger.info("LLM分析完成")
+                # 生成检查清单和摘要
+                result.checklist = self.generate_checklist(result)
+                result.summary = self._generate_summary(result)
+                return result
+            except Exception as e:
+                logger.error(f"LLM分析失败: {e}")
+                import traceback
+                logger.error(f"详细错误: {traceback.format_exc()}")
+                # 如果LLM失败，使用正则作为后备
+        
+        # 后备：使用正则提取
         for doc in documents:
             text = doc.get("extracted_text", "")
-            page_count = doc.get("page_count", 1)
+            page_count = doc.get("page_count", 1) or 1
             
-            # 1. 解析文档结构
+            # 解析文档结构
             structure = self.parse_structure(text, page_count)
             result.structure.extend(structure)
             
-            # 2. 提取需求条款
+            # 提取需求条款
             requirements = self.extract_requirements(text, page_count)
             result.requirements.extend(requirements)
             
-            # 3. 提取评分标准
+            # 提取评分标准
             scoring = self.extract_scoring(text, page_count)
             result.scoring_criteria.extend(scoring)
             
-            # 4. 提取时间节点
+            # 提取时间节点
             schedule = self.extract_schedule(text, page_count)
             result.schedule.extend(schedule)
             
-            # 5. 提取资质要求
+            # 提取资质要求
             qualifications = self.extract_qualifications(text, page_count)
             result.qualifications.extend(qualifications)
         
-        # 6. 使用LLM增强解析（可选）
-        if use_llm and self.llm_client:
-            result = await self._enhance_with_llm(result, documents)
-        
-        # 7. 生成检查清单
+        # 生成检查清单
         result.checklist = self.generate_checklist(result)
         
-        # 8. 生成摘要
+        # 生成摘要
         result.summary = self._generate_summary(result)
         
         return result
+    
+    async def _llm_analyze(
+        self,
+        tender_id: str,
+        documents: List[Dict[str, Any]]
+    ) -> TenderAnalysisResult:
+        """使用LLM进行完整的招标文件分析"""
+        if not self.llm_client:
+            raise ValueError("没有LLM客户端")
+        
+        # 合并文本，限制长度
+        combined_text = ""
+        for doc in documents:
+            text = doc.get("extracted_text", "")
+            if len(combined_text) + len(text) > 15000:
+                break
+            combined_text += text + "\n\n"
+        
+        # 构建详细的分析Prompt
+        prompt = self._build_full_analysis_prompt(combined_text)
+        
+        # 调用LLM
+        logger.info(f"使用模型: {self.model}")
+        response = await self.llm_client.chat.completions.create(
+            model=self.model,
+            messages=[
+                {"role": "system", "content": """你是一个专业的招投标文档分析师。你需要从招标文件中提取以下关键信息：
+1. 评分标准 - 技术评分、商务评分、价格评分的各项权重
+2. 必须响应条款 - 投标文件中必须满足的条件
+3. 时间节点 - 发售、澄清、投标、开标、评审等关键时间
+4. 资质要求 - 需要具备的资质证书和资格条件
+5. 文档结构 - 招标文件的主要章节
+请严格按照JSON格式返回结果。"""},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.2,
+            max_tokens=4000
+        )
+        
+        # 解析LLM响应
+        content = response.choices[0].message.content
+        
+        # 尝试提取JSON
+        try:
+            # 找到JSON开始和结束
+            json_start = content.find('{')
+            json_end = content.rfind('}') + 1
+            if json_start >= 0 and json_end > json_start:
+                json_str = content[json_start:json_end]
+                llm_result = json.loads(json_str)
+            else:
+                raise ValueError("无法解析JSON")
+        except Exception as e:
+            logger.error(f"解析LLM响应失败: {e}, content: {content[:500]}")
+            raise
+        
+        # 构建结果
+        result = TenderAnalysisResult(tender_id=tender_id)
+        
+        # 解析评分标准
+        if "scoring_criteria" in llm_result:
+            for idx, item in enumerate(llm_result["scoring_criteria"]):
+                result.scoring_criteria.append(ScoringCriterion(
+                    id=f"score_{idx}",
+                    category=item.get("category", "综合"),
+                    item=item.get("item", ""),
+                    weight=float(item.get("weight", 0)),
+                    score_range=item.get("score_range", f"0-{item.get('weight', 0)}"),
+                    requirements=item.get("requirements", [])
+                ))
+        
+        # 解析必须响应条款
+        if "requirements" in llm_result:
+            for idx, item in enumerate(llm_result["requirements"]):
+                result.requirements.append(TenderRequirement(
+                    id=f"req_{idx}",
+                    section=item.get("section", "未知"),
+                    content=item.get("content", ""),
+                    level=item.get("level", "mandatory"),
+                    page_number=item.get("page_number")
+                ))
+        
+        # 解析时间节点
+        if "schedule" in llm_result:
+            for idx, item in enumerate(llm_result["schedule"]):
+                result.schedule.append(ScheduleItem(
+                    id=f"schedule_{idx}",
+                    event=item.get("event", ""),
+                    date=item.get("date"),
+                    deadline=item.get("deadline"),
+                    description=item.get("description")
+                ))
+        
+        # 解析资质要求
+        if "qualifications" in llm_result:
+            for idx, item in enumerate(llm_result["qualifications"]):
+                result.qualifications.append(QualificationRequirement(
+                    id=f"qual_{idx}",
+                    type=item.get("type", "资质"),
+                    name=item.get("name", ""),
+                    requirement=item.get("requirement", ""),
+                    level=item.get("level")
+                ))
+        
+        # 解析文档结构
+        if "structure" in llm_result:
+            for idx, item in enumerate(llm_result["structure"]):
+                result.structure.append(DocumentStructure(
+                    title=item.get("title", ""),
+                    level=item.get("level", 1),
+                    page_number=item.get("page_number")
+                ))
+        
+        return result
+    
+    def _build_full_analysis_prompt(self, text: str) -> str:
+        """构建完整的分析Prompt"""
+        return f"""
+请分析以下招标文件，提取关键信息。
+
+招标文件内容：
+{text}
+
+请以JSON格式返回以下信息（必须是合法的JSON，不要有其他文字）：
+
+{{
+    "scoring_criteria": [
+        {{"category": "技术/商务/价格", "item": "评分项名称", "weight": 30, "score_range": "0-30", "requirements": ["要求1", "要求2"]}}
+    ],
+    "requirements": [
+        {{"section": "章节名称", "content": "具体条款内容", "level": "mandatory/important/optional", "page_number": 1}}
+    ],
+    "schedule": [
+        {{"event": "事件名称", "date": "日期时间", "description": "描述"}}
+    ],
+    "qualifications": [
+        {{"type": "资质类型", "name": "资质名称", "requirement": "具体要求", "level": "等级要求"}}
+    ],
+    "structure": [
+        {{"title": "章节标题", "level": 1}}
+    ]
+}}
+
+注意：
+1. 评分标准要包含技术、商务、价格各部分的权重
+2. 必须响应条款（mandatory）是指投标必须满足的关键条件
+3. 时间节点包括：招标文件发售、澄清答疑、投标截止、开标时间、评标时间、中标公示等
+4. 资质要求包括：营业执照、资质证书、认证证书等
+5. 如果某项没有内容，返回空数组 []
+"""
     
     def parse_structure(self, text: str, page_count: int = 1) -> List[DocumentStructure]:
         """解析文档结构（标题层级）"""
@@ -185,7 +354,7 @@ class TenderParser:
         ]
         
         lines = text.split('\n')
-        for line in lines:
+        for line_idx, line in enumerate(lines):
             line = line.strip()
             if not line:
                 continue
@@ -197,7 +366,7 @@ class TenderParser:
                     structure.append(DocumentStructure(
                         title=line,
                         level=level,
-                        page_number=self._estimate_page(lines.index(line), len(lines), page_count)
+                        page_number=self._estimate_page(line_idx, len(lines), page_count)
                     ))
                     break
         
@@ -219,6 +388,8 @@ class TenderParser:
         """估算行所在的页码"""
         if total_lines == 0:
             return 1
+        if page_count is None:
+            page_count = 1
         lines_per_page = total_lines / max(page_count, 1)
         return min(int(line_index / lines_per_page) + 1, page_count)
     
@@ -581,11 +752,9 @@ class TenderParser:
 _tender_parser: Optional[TenderParser] = None
 
 
-def get_tender_parser(llm_client=None) -> TenderParser:
+def get_tender_parser(llm_client=None, model: str = "gpt-4o-mini") -> TenderParser:
     """获取招标文件解析器"""
     global _tender_parser
     
-    if _tender_parser is None:
-        _tender_parser = TenderParser(llm_client=llm_client)
-    
-    return _tender_parser
+    # 每次都创建新实例以使用不同的模型
+    return TenderParser(llm_client=llm_client, model=model)
